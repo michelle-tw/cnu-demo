@@ -23,11 +23,23 @@ let model = null, stream = null, best = null, running = false;
 
 function problem(text) { $("problem").hidden = !text; $("problem").textContent = text; }
 
+// 主題顏色：太淺的顏色會自動調深，讓文字看得清楚
+function setColor(code) {
+  const m = /^#?([0-9a-f]{6})$/i.exec((code || "").trim());
+  if (!m) return;
+  let rgb = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  const light = (c) => c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  while (1.05 / (light(rgb) + 0.05) < 4.9) rgb = rgb.map((v) => Math.floor(v * 0.95));
+  document.documentElement.style.setProperty("--main", `rgb(${rgb.join(",")})`);
+}
+
 // ---------- 啟動 ----------
 if (typeof CONFIG === "undefined") {
   problem("config.js 有錯誤，網頁無法讀取設定。\n請檢查：引號 \" 是否成對、每一行最後的逗號是否還在。");
   document.querySelectorAll("button, input").forEach((e) => (e.disabled = true));
 } else {
+  setColor(CONFIG.主題顏色);
   $("appName").textContent = document.title = CONFIG.App名稱 || "AI 小幫手";
   $("owner").textContent = "學號：" + (CONFIG.學號 || "未填寫");
   $("where").textContent = CONFIG.紀錄網址
@@ -115,6 +127,7 @@ $("file").onchange = (e) => {
   if (!f) return;
   stopCamera();
   const img = $("photo");
+  if (model) { best = null; $("result").textContent = "辨識中…"; }
   img.onload = () => { URL.revokeObjectURL(img.src); look(img); };
   img.src = URL.createObjectURL(f);
   img.hidden = false; $("empty").hidden = true;
@@ -205,7 +218,7 @@ $("askBtn").onclick = async () => {
   const label = best.className, pct = Math.round(best.probability * 100);
   const k = store.get(KEY);
   if (!k) {
-    const text = (CONFIG.預設說明 || {})[label] || "config.js 裡沒有「" + label + "」的預設說明。";
+    const text = (CONFIG.預設說明 || {})[label] || "這是「" + label + "」。想換成自己的介紹，請到 config.js 的「預設說明」加上這個名稱。";
     answer("", "預設說明（尚未連接 AI）", text);
     addLog(label, pct, "預設說明", text);
     return;
