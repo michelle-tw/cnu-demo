@@ -1,8 +1,15 @@
 // 同學不需要修改這個檔案
 const $ = (id) => document.getElementById(id);
 
-// 免費模型：第一個忙線時，會自動換下一個
-const MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "openrouter/free"];
+// 免費模型：前一個忙線或太慢時，會自動換下一個
+const MODELS = [
+  "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "nvidia/nemotron-3.5-lightning:free",
+  "google/gemma-4-31b-it:free",
+  "openrouter/free",
+];
+const WAIT_SECONDS = 35;
 const KEY = "cnu_openrouter_key";
 const LOG = "cnu_log_" + location.pathname;
 
@@ -145,29 +152,41 @@ function errorText(status) {
   if (status === 401) return "金鑰無效或已刪除。請重新貼上金鑰。";
   if (status === 402) return "這個金鑰的額度不足。請確認使用的是免費模型。";
   if (status === 404) return "找不到可用的免費模型。請到 OpenRouter 的 Settings → Privacy，允許使用免費模型。";
+  if (status === 408) return "等待太久沒有回應。請再按一次。";
   if (status === 429) return "免費模型目前忙線，或今天的次數已用完。請等一分鐘再試。";
   return "AI 暫時沒有回應（代碼 " + status + "）。請稍後再試。";
 }
 
-async function askAI(k, label, pct, question) {
+async function askAI(k, message, onTry) {
   let status = 0;
-  for (const m of MODELS) {
-    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: m,
-        messages: [
-          { role: "system", content: CONFIG.AI角色 + " 請用繁體中文回答，最多三句話，不要使用符號標記。不做醫療診斷。" },
-          { role: "user", content: `影像辨識結果是「${label}」，信心值 ${pct}%。問題：${question}` },
-        ],
-      }),
-    });
-    status = r.status;
-    if (r.ok) {
-      const text = (await r.json()).choices?.[0]?.message?.content?.trim();
-      if (text) return text;
-      status = 503;
+  for (let i = 0; i < MODELS.length; i++) {
+    onTry(i + 1);
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), WAIT_SECONDS * 1000);
+    try {
+      const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        signal: stop.signal,
+        headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: MODELS[i],
+          messages: [
+            { role: "system", content: CONFIG.AI角色 + "請用繁體中文回答，最多三句話，不要使用符號標記。不做醫療診斷。" },
+            { role: "user", content: message },
+          ],
+        }),
+      });
+      status = r.status;
+      if (r.ok) {
+        const text = (await r.json()).choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+        status = 503;
+      }
+    } catch (e) {
+      if (e.name !== "AbortError") throw e;
+      status = 408;
+    } finally {
+      clearTimeout(timer);
     }
     if (status === 401 || status === 402) break;
   }
@@ -192,9 +211,11 @@ $("askBtn").onclick = async () => {
     return;
   }
   $("askBtn").disabled = true;
-  answer("", "AI 思考中…", "請稍候");
+  const message = `影像辨識結果是「${label}」，信心值 ${pct}%。問題：${$("question").value.trim()}`;
+  $("sent").textContent = "送給 AI 的內容（只有文字，沒有照片）：" + message;
   try {
-    const text = await askAI(k, label, pct, $("question").value.trim());
+    const text = await askAI(k, message, (n) =>
+      answer("", "AI 思考中…", n === 1 ? "請稍候，約 5 到 30 秒" : "前一個免費模型忙線，正在詢問第 " + n + " 個模型…"));
     answer("ai", "AI 即時回答", text);
     addLog(label, pct, "AI", text);
   } catch (e) {
